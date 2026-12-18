@@ -6,17 +6,17 @@
 
 #include <cassert>
 #include <chrono>
-#include <thread>
 #include <new>
+#include <thread>
 
 using namespace Typhoon::Jobs;
 
 namespace {
 
 struct Image {
-	int width;
-	int height;
-	int bpp;
+	int      width;
+	int      height;
+	int      bpp;
 	uint8_t* data;
 };
 
@@ -65,9 +65,7 @@ void processData(const Image& image, size_t offset, size_t count) {
 void processImage(size_t offset, size_t count, const void* args, [[maybe_unused]] size_t threadIndex) {
 	Image* const image = unpackJobArg<Image*>(args);
 	assert(image->bpp == 32);
-#if TS_JS_DEBUG
 	tsPrint("[thread %zd] Process image. offset: %zd count: %zd;", threadIndex, offset, count);
-#endif
 	processData(*image, offset, count);
 }
 
@@ -82,7 +80,7 @@ void run_st(Image& image) {
 }
 
 void run_mt(Image& image) {
-	const size_t numWorkerThreads = std::thread::hardware_concurrency() - 1;
+	const size_t numWorkerThreads = std::max(1u, std::thread::hardware_concurrency()) - 1;
 
 	print("-- Multithreaded");
 	print("Worker threads: %zd", numWorkerThreads);
@@ -91,7 +89,7 @@ void run_mt(Image& image) {
 	initJobSystem(defaultMaxJobs, numWorkerThreads);
 
 	const auto startTime = std::chrono::steady_clock::now();
-    
+
 	const JobId rootJob = createJob();
 	const JobId imageJob = parallelFor(rootJob, 8192, processImage, (size_t)image.width * (size_t)image.height, &image);
 	startJob(imageJob);

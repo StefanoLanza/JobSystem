@@ -24,6 +24,8 @@ void print(const char* msgFormat, ...) {
 	va_end(msgArgs);
 }
 
+#if TY_JS_DEBUG
+
 void tsPrint(const char* msgFormat, ...) {
 	va_list msgArgs;
 	va_start(msgArgs, msgFormat);
@@ -36,6 +38,13 @@ void tsPrint(const char* msgFormat, ...) {
 
 	va_end(msgArgs);
 }
+
+#else
+
+void tsPrint([[maybe_unused]] const char* msgFormat, ...) {
+}
+
+#endif
 
 void printStats() {
 	for (size_t i = 0; i < getWorkerThreadCount(); ++i) {

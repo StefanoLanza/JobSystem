@@ -46,7 +46,7 @@ using JobLambda = std::function<void(size_t threadIndex)>;
 /**
  * @brief Parallel for function.
  */
-using ParallelForFunction = void (*)(size_t elementCount, size_t splitThreshold, const void* functionArgs, size_t threadIndex);
+using ParallelForFunction = void (*)(size_t offset, size_t count, const void* functionArgs, size_t threadIndex);
 
 /**
  * @brief Custom allocator

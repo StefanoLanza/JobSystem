@@ -16,19 +16,18 @@ struct Model {
 	float x, y, z;
 };
 
-void cullModels(size_t offset, size_t count, const void* /*args*/, size_t threadIndex) {
+void cullModels([[maybe_unused]] size_t offset, [[maybe_unused]] size_t count, const void* /*args*/, [[maybe_unused]] size_t threadIndex) {
 	tsPrint("[thread %zd] Cull models. offset: %zd count: %zd", threadIndex, offset, count);
 	// SIMD frustum culling of the models
 }
 
-void drawModels(size_t offset, size_t count, const void* /*args*/, size_t threadIndex) {
+void drawModels([[maybe_unused]] size_t offset, [[maybe_unused]] size_t count, const void* /*args*/, [[maybe_unused]] size_t threadIndex) {
 	tsPrint("[thread %zd] Draw models. offset: %zd count: %zd", threadIndex, offset, count);
 	// Create a command buffer for rendering the models
 }
 
-void updateRigidBody(const JobParams& prm) {
-	const int bodyIndex = unpackJobArg<int>(prm.args);
-	tsPrint("[thread %zd] Update rigid body: %d", prm.threadIndex, bodyIndex);
+void updateRigidBody([[maybe_unused]] const JobParams& prm) {
+	tsPrint("[thread %zd] Update rigid body: %d", prm.threadIndex, unpackJobArg<int>(prm.args));
 	std::this_thread::sleep_for(std::chrono::microseconds(20)); // simulate work
 }
 
@@ -42,7 +41,7 @@ void jobPhysics(const JobParams& prm) {
 	}
 }
 
-void animateSkeleton(size_t threadIndex, int index) {
+void animateSkeleton([[maybe_unused]] size_t threadIndex, [[maybe_unused]] int index) {
 	tsPrint("[thread %zd] Animate skeleton: %d", threadIndex, index);
 	std::this_thread::sleep_for(std::chrono::microseconds(20)); // simulate work
 }
@@ -132,7 +131,7 @@ int main(int argc, char* argv[]) {
 	(void)argc;
 	(void)argv;
 
-	const size_t numWorkerThreads = std::thread::hardware_concurrency() - 1;
+	const size_t numWorkerThreads = std::max(1u, std::thread::hardware_concurrency()) - 1;
 	initJobSystem(defaultMaxJobs, numWorkerThreads);
 
 	print("Worker threads: %zd", numWorkerThreads);

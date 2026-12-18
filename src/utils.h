@@ -14,7 +14,7 @@ inline void* alignPointer(void* ptr, size_t alignment) {
 }
 
 inline constexpr bool isPowerOfTwo(uint32_t v) {
-	return 0 == (v & (v - 1));
+	return (v != 0) && (0 == (v & (v - 1)));
 }
 
 inline constexpr uint32_t nextPowerOfTwo(uint32_t v) {

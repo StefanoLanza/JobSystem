@@ -109,6 +109,10 @@ void jobSyncSimAndRendering([[maybe_unused]] const JobParams& prm) {
 	tsPrint("Sync simulation & rendering");
 }
 
+void jobNetworking([[maybe_unused]] const JobParams& prm) {
+	tsPrint("Networking");
+}
+
 void present([[maybe_unused]] size_t threadIndex) {
 	tsPrint("VSync");
 }
@@ -182,7 +186,7 @@ JobId simulateGameFrame(Test& test) {
 	    simulate
 	        physics, particles
 	        animation
-	    sync
+	    sync, network
 	    render
 	        cull[0], cull[1]...cull[n]
 	        draw[0], draw[1]... draw[n]
@@ -196,12 +200,14 @@ JobId simulateGameFrame(Test& test) {
 	const JobId animationJob = addContinuation(physicsJob, jobAnimation, test.numSkeletons);
 	const JobId particleJob = addParallelParticleJobs(simulateJob, 1024, particles, std::size(particles), 1.f, 0.05f, 0.025f);
 	const JobId syncJob = addContinuation(simulateJob, jobSyncSimAndRendering);
+	const JobId networkJob = addContinuation(simulateJob, jobNetworking);
 	const JobId renderJob = addContinuation(syncJob, jobRender, test.numModels);
 	const JobId vsyncJob = addContinuation(renderJob, present);
 	(void)animationJob;
 	(void)particleJob;
 	(void)vsyncJob;
-
+	(void)networkJob;
+	 
 	startJob(physicsJob);
 	startJob(simulateJob);
 
@@ -349,7 +355,12 @@ TEST_CASE("Game Frame") {
 	auto startTime = std::chrono::steady_clock::now();
 
 	print("Game frame");
-	print("Worker threads: %zd", numWorkerThreads);
+	if (numWorkerThreads == 0) {
+		print("Single threaded");
+	}
+	else {
+		print("Multi threaded. Worker threads: %zd", numWorkerThreads);
+	}
 	for (size_t f = 0; f < test.numFrames; ++f) {
 		print("Begin frame %zd", f);
 		const JobId rootJob = simulateGameFrame(test);

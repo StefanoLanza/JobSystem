@@ -79,6 +79,7 @@ JobId parallelFor(JobId parent, size_t splitThreshold, ParallelForFunction funct
 	static_assert((std::is_trivially_copyable_v<ArgType> && ... && true));
 	assert(elementCount <= std::numeric_limits<uint32_t>::max());
 	assert(splitThreshold <= std::numeric_limits<uint32_t>::max());
+	assert(splitThreshold > 0);
 
 	detail::ParallelForJobData jobData { function, (uint32_t)splitThreshold, 0, (uint32_t)elementCount, {} };
 	// Store extra arguments in the job data

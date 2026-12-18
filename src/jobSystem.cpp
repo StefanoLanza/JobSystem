@@ -58,7 +58,7 @@ struct JobQueue {
 #endif
 };
 
-thread_local size_t tl_threadIndex = 0;
+thread_local size_t tl_threadIndex = 0; // assigned in worker() for each worker thread
 
 } // namespace
 
@@ -463,6 +463,7 @@ JobId addContinuation(JobId job, JobLambda&& lambda) {
 }
 
 ThreadStats getThreadStats(size_t threadIdx) {
+	assert(threadIdx < jobSystem->numWorkerThreads);
 	auto& queue = jobSystem->queues[threadIdx];
 #if TY_JS_PROFILE
 	const auto endTime = std::chrono::steady_clock::now();
@@ -486,15 +487,19 @@ JobId createJobImpl(JobFunction function, const void* data, size_t dataSize) {
 
 	JobSystem& js = *jobSystem;
 
-	JobQueue&   queue = getThisThreadQueue(js);
+	JobQueue& queue = getThisThreadQueue(js);
+	assert(queue.threadId == std::this_thread::get_id());
 	const JobId jobId = static_cast<JobId>(1 + queue.jobPoolOffset + queue.jobIndex);
-	queue.jobIndex = (queue.jobIndex + 1) & queue.jobPoolMask; // ring buffer
 	assert(jobId <= js.jobCapacity);
 	Job& job = getJob(js.jobPool, jobId);
+	assert(job.unfinished == 0 && "Job queue is full"); // catch full queue
+	if (job.unfinished != 0) {
+		return nullJobId; // full queue
+	}
+	queue.jobIndex = (queue.jobIndex + 1) & queue.jobPoolMask; // ring buffer
 #if TY_JS_DEBUG
 	job.isContinuation = false;
 	job.started = false;
-	assert(job.unfinished == 0 && "Job queue is full"); // catch full queue
 #endif
 	job.func = function;
 	job.parent = nullJobId;
@@ -545,10 +550,10 @@ JobId addContinuationImpl(JobId previousJobId, JobFunction function, const void*
 	}
 	else {
 		JobId iter = previousJob.continuation;
-		while (jobSystem->jobPool[iter].next) {
-			iter = jobSystem->jobPool[iter].next;
+		while (jobSystem->jobPool[iter - 1].next) {
+			iter = jobSystem->jobPool[iter - 1].next;
 		}
-		jobSystem->jobPool[iter].next = continuationId;
+		jobSystem->jobPool[iter - 1].next = continuationId;
 	}
 	return continuationId;
 }
