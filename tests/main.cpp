@@ -117,7 +117,7 @@ void jobCull(const JobParams& prm) {
 	tsPrint("Cull");
 	const int    numModels = unpackJobArg<int>(prm.args);
 	static Model models[1024];
-	const JobId  cullLoop = parallelFor(prm.job, defaultParallelForSplitThreshold, cullModels, numModels, models);
+	const JobId  cullLoop = parallelFor(prm.job, defaultParallelForSplitThreshold, cullModels, numModels, &models[0]);
 	startJob(cullLoop);
 }
 
@@ -125,7 +125,7 @@ void jobDraw(const JobParams& prm) {
 	tsPrint("Draw");
 	const int    numModels = unpackJobArg<int>(prm.args);
 	static Model models[1024];
-	const JobId  drawLoop = parallelFor(prm.job, defaultParallelForSplitThreshold, drawModels, numModels, models);
+	const JobId  drawLoop = parallelFor(prm.job, defaultParallelForSplitThreshold, drawModels, numModels, &models[0]);
 	startJob(drawLoop);
 }
 

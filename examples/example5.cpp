@@ -65,12 +65,14 @@ void processData(const Image& image, size_t offset, size_t count) {
 void processImage(size_t offset, size_t count, const void* args, [[maybe_unused]] size_t threadIndex) {
 	Image* const image = unpackJobArg<Image*>(args);
 	assert(image->bpp == 32);
+#if TS_JS_DEBUG
 	tsPrint("[thread %zd] Process image. offset: %zd count: %zd;", threadIndex, offset, count);
+#endif
 	processData(*image, offset, count);
 }
 
 void run_st(Image& image) {
-	print("Singlethreaded");
+	print("-- Singlethreaded");
 	clearImage(image);
 	const auto startTime = std::chrono::steady_clock::now();
 	processData(image, 0, (size_t)image.width * (size_t)image.height);
@@ -82,7 +84,7 @@ void run_st(Image& image) {
 void run_mt(Image& image) {
 	const size_t numWorkerThreads = std::thread::hardware_concurrency() - 1;
 
-	print("Multithreaded");
+	print("-- Multithreaded");
 	print("Worker threads: %zd", numWorkerThreads);
 
 	clearImage(image);
@@ -107,7 +109,7 @@ void run_mt(Image& image) {
 } // namespace
 
 int main(int /*argc*/, char* /*argv*/[]) {
-	Image image = allocImage(1024, 1024, 32);
+	Image image = allocImage(4096, 4096, 32);
 	run_st(image);
 	run_mt(image);
 	freeImage(image);

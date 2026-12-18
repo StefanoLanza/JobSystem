@@ -39,7 +39,7 @@ void updateParticles(Particle* particles, size_t count, float dt) {
 
 void updateParticlesImpl(size_t offset, size_t count, const void* args, size_t threadIndex) {
 	auto [particles, dt] = unpackJobArgs<Particle*, float>(args);
-#if _DEBUG
+#ifndef NDEBUG
 	tsPrint("[thread %zd] Update particles. offset: %zd count: %zd; dt: %.2f", threadIndex, offset, count, dt);
 #else
 	(void)threadIndex;

@@ -14,9 +14,7 @@
 #include <chrono>
 #endif
 
-namespace Typhoon {
-
-namespace Jobs {
+namespace Typhoon::Jobs {
 
 using JobId = uint16_t;
 constexpr JobId nullJobId = 0;
@@ -225,8 +223,6 @@ ThreadStats getThreadStats(size_t threadIdx);
  */
 size_t getThisThreadIndex();
 
-} // namespace Jobs
-
-} // namespace Typhoon
+} // namespace Typhoon::Jobs
 
 #include "jobSystem.inl"

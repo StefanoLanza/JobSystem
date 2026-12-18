@@ -1,6 +1,6 @@
 #pragma once
 
-namespace Typhoon {
+namespace Typhoon::Jobs {
 
 #define TY_JS_MAJOR_VERSION 1
 #define TY_JS_MINOR_VERSION 0
