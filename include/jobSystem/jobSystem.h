@@ -14,9 +14,7 @@
 #include <chrono>
 #endif
 
-namespace Typhoon {
-
-namespace Jobs {
+namespace Typhoon::Jobs {
 
 using JobId = uint16_t;
 constexpr JobId nullJobId = 0;
@@ -48,7 +46,7 @@ using JobLambda = std::function<void(size_t threadIndex)>;
 /**
  * @brief Parallel for function.
  */
-using ParallelForFunction = void (*)(size_t elementCount, size_t splitThreshold, const void* functionArgs, size_t threadIndex);
+using ParallelForFunction = void (*)(size_t offset, size_t count, const void* functionArgs, size_t threadIndex);
 
 /**
  * @brief Custom allocator
@@ -205,11 +203,9 @@ std::tuple<ArgType...> unpackJobArgs(const void* args);
 struct ThreadStats {
 	size_t numEnqueuedJobs;
 	size_t numExecutedJobs;
-#if TY_JS_STEALING
 	size_t numStolenJobs;
 	size_t numAttemptedStealings;
 	size_t numGivenJobs;
-#endif
 #if TY_JS_PROFILE
 	std::chrono::microseconds totalTime;
 	std::chrono::microseconds runningTime;
@@ -227,8 +223,6 @@ ThreadStats getThreadStats(size_t threadIdx);
  */
 size_t getThisThreadIndex();
 
-} // namespace Jobs
-
-} // namespace Typhoon
+} // namespace Typhoon::Jobs
 
 #include "jobSystem.inl"

@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace Typhoon {
+namespace Typhoon::Jobs {
 
 using JobId = uint16_t;
 

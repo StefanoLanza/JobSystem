@@ -2,9 +2,7 @@
 
 #include <cstddef> // size_t
 
-namespace Typhoon {
-
-namespace Jobs {
+namespace Typhoon::Jobs {
 
 // Job system configuration
 // Either change the settings here or define the corresponding macros in your build configuration
@@ -27,19 +25,23 @@ constexpr int sleep_us = 1;
 #define TY_JS_JOB_ALIGNMENT 256
 #endif
 
-// Set to 0 to disable job stealing
-#ifndef TY_JS_STEALING
-#define TY_JS_STEALING 1
-#endif
-
 // Set to 0 to disable profiling of worker threads
 #ifndef TY_JS_PROFILE
 #define TY_JS_PROFILE 1
 #endif
 
-} // namespace Jobs
+#ifndef TY_JS_DEBUG
+#if defined(_DEBUG) || ! defined(NDEBUG)
+#define TY_JS_DEBUG 1
+#else
+#define TY_JS_DEBUG 0
+#endif
 
-} // namespace Typhoon
+#endif
+
+constexpr size_t cacheLineSize = 128; // covers adjacent-line prefetching on x86
+
+} // namespace Typhoon::Jobs
 
 // Alias
 namespace jobs = Typhoon::Jobs;

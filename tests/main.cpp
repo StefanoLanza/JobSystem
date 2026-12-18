@@ -4,8 +4,7 @@
 #include <jobSystem/jobSystem.h>
 #include <thread>
 
-#define CATCH_CONFIG_RUNNER
-#include <Catch-master/single_include/catch2/catch.hpp>
+#include <catch_amalgamated.hpp>
 
 using namespace Typhoon::Jobs;
 
@@ -110,6 +109,10 @@ void jobSyncSimAndRendering([[maybe_unused]] const JobParams& prm) {
 	tsPrint("Sync simulation & rendering");
 }
 
+void jobNetworking([[maybe_unused]] const JobParams& prm) {
+	tsPrint("Networking");
+}
+
 void present([[maybe_unused]] size_t threadIndex) {
 	tsPrint("VSync");
 }
@@ -118,7 +121,7 @@ void jobCull(const JobParams& prm) {
 	tsPrint("Cull");
 	const int    numModels = unpackJobArg<int>(prm.args);
 	static Model models[1024];
-	const JobId  cullLoop = parallelFor(prm.job, defaultParallelForSplitThreshold, cullModels, numModels, models);
+	const JobId  cullLoop = parallelFor(prm.job, defaultParallelForSplitThreshold, cullModels, numModels, &models[0]);
 	startJob(cullLoop);
 }
 
@@ -126,7 +129,7 @@ void jobDraw(const JobParams& prm) {
 	tsPrint("Draw");
 	const int    numModels = unpackJobArg<int>(prm.args);
 	static Model models[1024];
-	const JobId  drawLoop = parallelFor(prm.job, defaultParallelForSplitThreshold, drawModels, numModels, models);
+	const JobId  drawLoop = parallelFor(prm.job, defaultParallelForSplitThreshold, drawModels, numModels, &models[0]);
 	startJob(drawLoop);
 }
 
@@ -183,7 +186,7 @@ JobId simulateGameFrame(Test& test) {
 	    simulate
 	        physics, particles
 	        animation
-	    sync
+	    sync, network
 	    render
 	        cull[0], cull[1]...cull[n]
 	        draw[0], draw[1]... draw[n]
@@ -197,12 +200,14 @@ JobId simulateGameFrame(Test& test) {
 	const JobId animationJob = addContinuation(physicsJob, jobAnimation, test.numSkeletons);
 	const JobId particleJob = addParallelParticleJobs(simulateJob, 1024, particles, std::size(particles), 1.f, 0.05f, 0.025f);
 	const JobId syncJob = addContinuation(simulateJob, jobSyncSimAndRendering);
+	const JobId networkJob = addContinuation(simulateJob, jobNetworking);
 	const JobId renderJob = addContinuation(syncJob, jobRender, test.numModels);
 	const JobId vsyncJob = addContinuation(renderJob, present);
 	(void)animationJob;
 	(void)particleJob;
 	(void)vsyncJob;
-
+	(void)networkJob;
+	 
 	startJob(physicsJob);
 	startJob(simulateJob);
 
@@ -350,7 +355,12 @@ TEST_CASE("Game Frame") {
 	auto startTime = std::chrono::steady_clock::now();
 
 	print("Game frame");
-	print("Worker threads: %zd", numWorkerThreads);
+	if (numWorkerThreads == 0) {
+		print("Single threaded");
+	}
+	else {
+		print("Multi threaded. Worker threads: %zd", numWorkerThreads);
+	}
 	for (size_t f = 0; f < test.numFrames; ++f) {
 		print("Begin frame %zd", f);
 		const JobId rootJob = simulateGameFrame(test);
@@ -367,8 +377,4 @@ TEST_CASE("Game Frame") {
 	printStats();
 
 	destroyJobSystem();
-}
-
-int main(int argc, char* argv[]) {
-	return Catch::Session().run(argc, argv);
 }

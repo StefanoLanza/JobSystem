@@ -1,10 +1,9 @@
 #pragma once
 
 #include <cstring>
+#include <cassert>
 
-namespace Typhoon {
-
-namespace Jobs {
+namespace Typhoon::Jobs {
 
 namespace detail {
 
@@ -22,22 +21,42 @@ struct ParallelForJobData {
 
 void parallelForImpl(const JobParams& prm);
 
+template <typename... ArgType>
+inline constexpr size_t packedArgsSize = (sizeof(ArgType) + ... + 0);
+
+template <typename... ArgType>
+void packJobArgs(void* out, const ArgType&... args) {
+	char* dst = static_cast<char*>(out);
+	((std::memcpy(dst, &args, sizeof args), dst += sizeof args), ...);
+	(void)dst;
+}
+
+template <typename ArgType>
+ArgType readPackedArg(const char*& src) {
+	ArgType arg;
+	std::memcpy(&arg, src, sizeof arg);
+	src += sizeof arg;
+	return arg;
+}
+
 } // namespace detail
 
 template <typename... ArgType>
 JobId createJob(JobFunction function, ArgType... args) {
 	static_assert((std::is_trivially_copyable_v<ArgType> && ... && true));
 
-	auto argTuple = std::make_tuple(args...);
-	return createJobImpl(function, &argTuple, sizeof argTuple);
+	char buffer[detail::packedArgsSize<ArgType...> + 1];
+	detail::packJobArgs(buffer, args...);
+	return detail::createJobImpl(function, buffer, detail::packedArgsSize<ArgType...>);
 }
 
 template <typename... ArgType>
 JobId createChildJob(JobId parentJobId, JobFunction function, ArgType... args) {
 	static_assert((std::is_trivially_copyable_v<ArgType> && ... && true));
 
-	auto argTuple = std::make_tuple(args...);
-	return detail::createChildJobImpl(parentJobId, function, &argTuple, sizeof argTuple);
+	char buffer[detail::packedArgsSize<ArgType...> + 1];
+	detail::packJobArgs(buffer, args...);
+	return detail::createChildJobImpl(parentJobId, function, buffer, detail::packedArgsSize<ArgType...>);
 }
 
 template <typename... ArgType>
@@ -50,19 +69,22 @@ template <typename... ArgType>
 JobId addContinuation(JobId job, JobFunction function, ArgType... args) {
 	static_assert((std::is_trivially_copyable_v<ArgType> && ... && true));
 
-	auto argTuple = std::make_tuple(args...);
-	return detail::addContinuationImpl(job, function, &argTuple, sizeof argTuple);
+	char buffer[detail::packedArgsSize<ArgType...> + 1];
+	detail::packJobArgs(buffer, args...);
+	return detail::addContinuationImpl(job, function, buffer, detail::packedArgsSize<ArgType...>);
 }
 
 template <typename... ArgType>
 JobId parallelFor(JobId parent, size_t splitThreshold, ParallelForFunction function, size_t elementCount, const ArgType&... args) {
 	static_assert((std::is_trivially_copyable_v<ArgType> && ... && true));
+	assert(elementCount <= std::numeric_limits<uint32_t>::max());
+	assert(splitThreshold <= std::numeric_limits<uint32_t>::max());
+	assert(splitThreshold > 0);
 
-	auto                       argTuple = std::make_tuple(args...);
 	detail::ParallelForJobData jobData { function, (uint32_t)splitThreshold, 0, (uint32_t)elementCount, {} };
 	// Store extra arguments in the job data
-	static_assert(sizeof argTuple <= sizeof jobData.functionArgs);
-	std::memcpy(jobData.functionArgs, &argTuple, sizeof argTuple);
+	static_assert(detail::packedArgsSize<ArgType...> <= sizeof jobData.functionArgs);
+	detail::packJobArgs(jobData.functionArgs, args...);
 	return detail::createChildJobImpl(parent, detail::parallelForImpl, &jobData, sizeof jobData);
 }
 
@@ -79,11 +101,9 @@ template <typename... ArgType>
 std::tuple<ArgType...> unpackJobArgs(const void* args) {
 	static_assert((std::is_trivially_copyable_v<ArgType> && ... && true));
 
-	std::tuple<ArgType...> tuple;
-	std::memcpy(&tuple, args, sizeof tuple);
-	return tuple;
+	const char* src = static_cast<const char*>(args);
+	(void)src;
+	return std::tuple<ArgType...> { detail::readPackedArg<ArgType>(src)... };
 }
 
-} // namespace Jobs
-
-} // namespace Typhoon
+} // namespace Typhoon::Jobs

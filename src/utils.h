@@ -1,10 +1,9 @@
 #pragma once
 
-namespace Typhoon {
+#include <cstddef>
+#include <cstdint>
 
-namespace Jobs {
-
-namespace detail {
+namespace Typhoon::Jobs::detail {
 
 inline uintptr_t alignPointer(uintptr_t value, size_t alignment) {
 	return (value + (alignment - 1)) & (~(alignment - 1));
@@ -15,7 +14,7 @@ inline void* alignPointer(void* ptr, size_t alignment) {
 }
 
 inline constexpr bool isPowerOfTwo(uint32_t v) {
-	return 0 == (v & (v - 1));
+	return (v != 0) && (0 == (v & (v - 1)));
 }
 
 inline constexpr uint32_t nextPowerOfTwo(uint32_t v) {
@@ -29,8 +28,4 @@ inline constexpr uint32_t nextPowerOfTwo(uint32_t v) {
 	return v;
 }
 
-} // namespace detail
-
-} // namespace Jobs
-
-} // namespace Typhoon
+} // namespace Typhoon::Jobs::detail

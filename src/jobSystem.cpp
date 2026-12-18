@@ -4,21 +4,18 @@
 #include <atomic>
 #include <cassert>
 #include <condition_variable>
+#include <limits>
 #include <mutex>
-#include <random>
 #include <thread>
-#include <vector>
 
-namespace Typhoon {
-
-namespace Jobs {
+namespace Typhoon::Jobs {
 
 namespace {
 
 constexpr size_t jobAlignment = TY_JS_JOB_ALIGNMENT;
 static_assert(jobAlignment >= 128 && detail::isPowerOfTwo(jobAlignment), "Job aligment must be a power of 2");
 
-#ifdef _DEBUG
+#if TY_JS_DEBUG
 constexpr size_t jobPadding =
     jobAlignment - sizeof(JobFunction) - sizeof(std::atomic_int_fast32_t) - sizeof(JobId) * 3 - sizeof(bool) - sizeof(bool) * 2;
 #else
@@ -32,7 +29,7 @@ struct alignas(jobAlignment) Job {
 	JobId                    continuation;
 	JobId                    next;
 	bool                     isLambda;
-#ifdef _DEBUG
+#if TY_JS_DEBUG
 	bool started;
 	bool isContinuation;
 #endif
@@ -42,44 +39,45 @@ struct alignas(jobAlignment) Job {
 constexpr size_t sizeJob = sizeof(Job);
 
 struct JobQueue {
-	JobId* jobIds;
-	size_t jobPoolOffset;
-	size_t jobPoolCapacity;
-	size_t jobPoolMask;
-	size_t jobIndex;
-	int    top;
-	int    bottom;
-#if TY_JS_STEALING
-	std::mutex mutex; // in case other threads steal a job from this queue
-#endif
+	JobId*          jobIds;
+	size_t          jobPoolOffset;
+	size_t          jobPoolCapacity;
+	size_t          jobPoolMask;
+	size_t          jobIndex;
+	int64_t         top;
+	int64_t         bottom;
+	std::mutex      mutex; // in case other threads steal a job from this queue
 	std::thread::id threadId;
 	size_t          index;
 	ThreadStats     stats;
+	// Written by thieves, so it cannot live in stats (merged into the copy returned by getThreadStats)
+	std::atomic<size_t> numGivenJobs { 0 };
+
 #if TY_JS_PROFILE
 	std::chrono::steady_clock::time_point startTime;
 #endif
 };
 
-thread_local size_t tl_threadIndex = 0;
+thread_local size_t tl_threadIndex = 0; // assigned in worker() for each worker thread
 
 } // namespace
 
 struct JobSystem {
-	JobSystemAllocator                 allocator;
-	std::vector<std::thread>           workerThreads;
-	void*                              jobPoolMemory;
-	Job*                               jobPool;
-	JobId*                             jobIdPool;
-	size_t                             threadCount; // main + worker threads
-	size_t                             jobsPerThread;
-	size_t                             jobCapacity;
-	JobQueue                           queues[maxThreads];
-	std::mutex                         cv_m;
-	std::condition_variable            semaphore;
-	std::atomic_int32_t                activeJobCount { 0 };
-	std::mt19937                       randomEngine { std::random_device {}() };
-	std::uniform_int_distribution<int> dist;
-	bool                               isRunning;
+	JobSystemAllocator      allocator;
+	std::thread*            workerThreads;
+	size_t                  numWorkerThreads;
+	void*                   jobPoolMemory;
+	Job*                    jobPool;
+	JobId*                  jobIdPool;
+	size_t                  threadCount; // main + worker threads
+	size_t                  jobsPerThread;
+	size_t                  jobCapacity;
+	JobQueue                queues[maxThreads];
+	std::mutex              cv_m;
+	std::condition_variable semaphore;
+	std::atomic_int32_t     activeJobCount { 0 };
+	std::atomic_int32_t     numSleeping { 0 };
+	bool                    isRunning;
 };
 
 JobQueue& getQueue(JobId jobId, JobSystem& js) {
@@ -98,29 +96,44 @@ JobQueue& getThisThreadQueue(JobSystem& js) {
 	return js.queues[tl_threadIndex];
 }
 
+void executeJob(JobId jobId, JobSystem& js, JobQueue& queue);
+
 // Adds a job to the private end of the queue (LIFO)
 void pushJob(JobQueue& queue, JobId jobId, JobSystem& js) {
 	assert(queue.threadId == std::this_thread::get_id());
 	++queue.stats.numEnqueuedJobs;
+	bool isFull = false;
 	{
-#if TY_JS_STEALING
 		std::lock_guard lock { queue.mutex };
-#endif
-		assert(queue.top <= queue.bottom);
-		// TODO check capacity
-		queue.jobIds[queue.bottom & queue.jobPoolMask] = jobId;
-		++queue.bottom;
+		if (queue.bottom - queue.top >= static_cast<int64_t>(queue.jobPoolCapacity)) {
+			isFull = true;
+		}
+		else {
+			queue.jobIds[queue.bottom & queue.jobPoolMask] = jobId;
+			++queue.bottom;
+		}
+	}
+	if (isFull) {
+		// Queue is full. Execute inline by the caller instead (done outside the lock: executing can push to this same queue).
+		executeJob(jobId, js, queue);
+		return;
 	}
 	js.activeJobCount.fetch_add(1);
-	js.semaphore.notify_all(); // wake up working threads
+	// Dekker-style handshake with the worker: the worker increments numSleeping and THEN re-reads activeJobCount;
+	// we increment activeJobCount and THEN read numSleeping (all seq_cst), so one of us always sees the other.
+	// Taking cv_m before notifying guarantees the sleeper is already inside wait(), not between check and wait.
+	if (js.numSleeping.load() > 0) {
+		{
+			std::lock_guard lock { js.cv_m };
+		}
+		js.semaphore.notify_one(); // one job -> wake up one worker
+	}
 }
 
 // Pops a job from the private end of the queue (LIFO)
 JobId popJob(JobQueue& queue, JobSystem& js) {
 	assert(queue.threadId == std::this_thread::get_id());
-#if TY_JS_STEALING
 	std::lock_guard lock { queue.mutex };
-#endif
 	if (queue.bottom <= queue.top) {
 		return nullJobId;
 	}
@@ -129,32 +142,71 @@ JobId popJob(JobQueue& queue, JobSystem& js) {
 	return queue.jobIds[queue.bottom & queue.jobPoolMask];
 }
 
-#if TY_JS_STEALING
-JobId stealJob(JobQueue& queue) {
+JobId stealJob(JobQueue& queue, JobSystem& js) {
 	std::lock_guard lock { queue.mutex };
 	if (queue.bottom <= queue.top) {
 		return nullJobId;
 	}
 	const JobId job = queue.jobIds[queue.top & queue.jobPoolMask];
 	++queue.top;
+	js.activeJobCount.fetch_sub(1);
 	return job;
 }
-#endif
 
 void finishJob(JobSystem& js, JobId jobId, JobQueue& queue) {
-	Job&          job = getJob(js.jobPool, jobId);
+	Job& job = getJob(js.jobPool, jobId);
+	// Read continuation and parent BEFORE the decrement. Once unfinished reaches 0, a thread in
+	// waitForJob sees the job as complete and may go on (and the slot can be recycled) while we were still
+	// reading the job's links
+	JobId         continuation = job.continuation;
+	JobId         parent = job.parent;
 	const int32_t unfinishedJobCount = --(job.unfinished);
 	assert(unfinishedJobCount >= 0);
 	if (unfinishedJobCount == 0) {
 		// Push continuations
-		for (JobId c = job.continuation; c; c = getJob(js.jobPool, c).next) {
+		for (JobId c = continuation; c;) {
+			JobId next = getJob(js.jobPool, c).next; // read before pushJob: it can execute the job inline
 			pushJob(queue, c, js);
+			c = next;
 		}
 		// Notify parent
-		if (job.parent) {
-			finishJob(js, job.parent, queue);
+		if (parent) {
+			finishJob(js, parent, queue);
 		}
 	}
+}
+
+// Cheap per-thread xorshift generator used to pick a steal victim
+size_t fastRandom() {
+	thread_local uint32_t state = 0x9E3779B9u * static_cast<uint32_t>(tl_threadIndex + 1);
+	state ^= state << 13;
+	state ^= state >> 17;
+	state ^= state << 5;
+	return state;
+}
+
+JobId getNextJob(JobQueue& queue, JobSystem& js) {
+	JobId job = popJob(queue, js);
+	if (! job) {
+		// This worker's queue is empty. Steal from other queues
+		// Start from a random victim
+		const size_t numVictims = js.threadCount - 1;
+		if (numVictims > 0) {
+			const size_t start = fastRandom();
+			for (size_t i = 0; i < numVictims; ++i) {
+				const size_t otherQueueIndex = (queue.index + 1 + (start + i) % numVictims) % js.threadCount;
+				assert(otherQueueIndex != queue.index);
+				++queue.stats.numAttemptedStealings;
+				job = stealJob(js.queues[otherQueueIndex], js);
+				if (job) {
+					++queue.stats.numStolenJobs;
+					js.queues[otherQueueIndex].numGivenJobs.fetch_add(1, std::memory_order_relaxed); // BUGFIX #8
+					return job;
+				}
+			}
+		}
+	}
+	return job;
 }
 
 void executeJob(JobId jobId, JobSystem& js, JobQueue& queue) {
@@ -180,45 +232,26 @@ void executeJob(JobId jobId, JobSystem& js, JobQueue& queue) {
 #endif
 }
 
-JobId getNextJob(JobQueue& queue, JobSystem& js) {
-	JobId job = popJob(queue, js);
-	if (! job) {
-#if TY_JS_STEALING
-		// This worker's queue is empty. Steal from other queues
-		// TODO How to steal from the queue with most jobs (usually the main one)
-		const size_t offset = js.dist(js.randomEngine);
-		const size_t otherQueueIndex = queue.index == 0 ? (queue.index + offset) % js.threadCount : 0;
-		assert(otherQueueIndex != queue.index);
-		++queue.stats.numAttemptedStealings;
-		job = stealJob(js.queues[otherQueueIndex]);
-		if (job) {
-			++queue.stats.numStolenJobs;
-			++js.queues[otherQueueIndex].stats.numGivenJobs;
-			return job;
-		}
-#endif // TY_JS_STEALING
-	}
-	return job;
-}
-
 // Function run by a worker thread
 void worker(JobQueue& queue, size_t threadIndex, JobSystem& js) {
 	tl_threadIndex = threadIndex;
 	queue.threadId = std::this_thread::get_id();
 	while (true) {
-		std::unique_lock lk { js.cv_m };
-		js.semaphore.wait(lk, [&js] { return ! js.isRunning || js.activeJobCount.load() > 0; });
-		if (! js.isRunning) {
-			break;
+		{
+			std::unique_lock lk { js.cv_m };
+			js.numSleeping.fetch_add(1); // BUGFIX #4: announce BEFORE the predicate reads activeJobCount (see pushJob)
+			js.semaphore.wait(lk, [&js] { return ! js.isRunning || js.activeJobCount.load() > 0; });
+			js.numSleeping.fetch_sub(1);
+			if (! js.isRunning) {
+				break;
+			}
 		}
+
 		if (JobId job = getNextJob(queue, js); job) {
-			// Release lock
-			lk.unlock();
 			executeJob(job, js, queue);
 			++queue.stats.numExecutedJobs;
 		}
 		else {
-			lk.unlock();
 			std::this_thread::sleep_for(std::chrono::microseconds(sleep_us));
 		}
 	}
@@ -231,9 +264,13 @@ void stopThreads(JobSystem& js) {
 	}
 	js.semaphore.notify_all(); // notify working threads
 
-	for (auto& thread : js.workerThreads) {
-		thread.join();
+	for (size_t i = 0; i < js.numWorkerThreads; ++i) {
+		js.workerThreads[i].join();
+		js.workerThreads[i].~thread();
 	}
+	js.allocator.free(js.workerThreads);
+	js.workerThreads = nullptr;
+	js.numWorkerThreads = 0;
 }
 
 bool isJobFinished(JobSystem& js, JobId jobId) {
@@ -267,7 +304,8 @@ void initJobSystem(size_t numJobsPerThread, size_t numWorkerThreads, const JobSy
 	assert(allocator.free);
 
 	if (numWorkerThreads == defaultNumWorkerThreads) {
-		numWorkerThreads = std::thread::hardware_concurrency() - 1; // main thread excluded
+		// hardware_concurrency() may return 0 ("not computable")
+		numWorkerThreads = std::max(1u, std::thread::hardware_concurrency()) - 1; // main thread excluded
 	}
 
 	constexpr size_t maxJobs = std::numeric_limits<JobId>::max() - 1; // jobId 0 is reserved
@@ -303,13 +341,8 @@ void initJobSystem(size_t numJobsPerThread, size_t numWorkerThreads, const JobSy
 	js->isRunning = true;
 
 	// Init worker threads and queues
-	js->workerThreads.reserve(threadCount - 1);
-
-	if (threadCount > 1) {
-		// Init uniform random distribution
-		using param_t = std::uniform_int_distribution<>::param_type;
-		js->dist.param(param_t { 1, (int)threadCount - 1 });
-	}
+	js->workerThreads = static_cast<std::thread*>(allocator.alloc(sizeof(std::thread) * (threadCount - 1)));
+	js->numWorkerThreads = threadCount - 1;
 
 	for (size_t i = 0; i < threadCount; ++i) {
 		JobQueue& q = js->queues[i];
@@ -328,7 +361,7 @@ void initJobSystem(size_t numJobsPerThread, size_t numWorkerThreads, const JobSy
 		}
 		else {
 			// Worker thread
-			js->workerThreads.emplace_back(worker, std::ref(q), i, std::ref(*js));
+			new (js->workerThreads + i - 1) std::thread(worker, std::ref(q), i, std::ref(*js));
 		}
 #if TY_JS_PROFILE
 		q.startTime = std::chrono::steady_clock::now();
@@ -352,7 +385,7 @@ void destroyJobSystem() {
 
 size_t getWorkerThreadCount() {
 	assert(jobSystem);
-	return jobSystem->workerThreads.size();
+	return jobSystem->numWorkerThreads;
 }
 
 JobId createJob() {
@@ -366,7 +399,7 @@ JobId createChildJob(JobId parent, JobFunction function) {
 void startJob(JobId jobId) {
 	assert(jobSystem);
 	JobSystem& js = *jobSystem;
-#ifdef _DEBUG
+#if TY_JS_DEBUG
 	Job& job = getJob(js.jobPool, jobId);
 	assert(job.started == false);
 	assert(job.isContinuation == false); // cannot start manually a continuation
@@ -391,7 +424,7 @@ void waitForJob(JobId jobId) {
 			++queue.stats.numExecutedJobs;
 		}
 		else {
-			std::this_thread::sleep_for(std::chrono::microseconds(sleep_us));
+			std::this_thread::yield();
 		}
 	}
 }
@@ -430,12 +463,15 @@ JobId addContinuation(JobId job, JobLambda&& lambda) {
 }
 
 ThreadStats getThreadStats(size_t threadIdx) {
+	assert(threadIdx < jobSystem->numWorkerThreads);
 	auto& queue = jobSystem->queues[threadIdx];
 #if TY_JS_PROFILE
 	const auto endTime = std::chrono::steady_clock::now();
 	queue.stats.totalTime = std::chrono::duration_cast<std::chrono::microseconds>(endTime - queue.startTime);
 #endif
-	return queue.stats;
+	ThreadStats stats = queue.stats;
+	stats.numGivenJobs = queue.numGivenJobs.load(std::memory_order_relaxed); // BUGFIX #8
+	return stats;
 }
 
 size_t getThisThreadIndex() {
@@ -451,15 +487,19 @@ JobId createJobImpl(JobFunction function, const void* data, size_t dataSize) {
 
 	JobSystem& js = *jobSystem;
 
-	JobQueue&   queue = getThisThreadQueue(js);
+	JobQueue& queue = getThisThreadQueue(js);
+	assert(queue.threadId == std::this_thread::get_id());
 	const JobId jobId = static_cast<JobId>(1 + queue.jobPoolOffset + queue.jobIndex);
-	queue.jobIndex = (queue.jobIndex + 1) & queue.jobPoolMask; // ring buffer
 	assert(jobId <= js.jobCapacity);
 	Job& job = getJob(js.jobPool, jobId);
-#ifdef _DEBUG
+	assert(job.unfinished == 0 && "Job queue is full"); // catch full queue
+	if (job.unfinished != 0) {
+		return nullJobId; // full queue
+	}
+	queue.jobIndex = (queue.jobIndex + 1) & queue.jobPoolMask; // ring buffer
+#if TY_JS_DEBUG
 	job.isContinuation = false;
 	job.started = false;
-	assert(job.unfinished == 0 && "Job queue is full"); // catch full queue
 #endif
 	job.func = function;
 	job.parent = nullJobId;
@@ -471,7 +511,7 @@ JobId createJobImpl(JobFunction function, const void* data, size_t dataSize) {
 		std::memcpy(job.data, data, dataSize);
 	}
 	else {
-#if _DEBUG
+#if TY_JS_DEBUG
 		std::memset(job.data, 0, sizeof job.data);
 #endif
 	}
@@ -500,7 +540,7 @@ JobId addContinuationImpl(JobId previousJobId, JobFunction function, const void*
 	assert(previousJob.started == false);
 
 	const JobId continuationId = createChildJobImpl(previousJob.parent, function, data, dataSize);
-#if _DEBUG
+#if TY_JS_DEBUG
 	getJob(jobSystem->jobPool, continuationId).isContinuation = true;
 #endif
 
@@ -510,10 +550,10 @@ JobId addContinuationImpl(JobId previousJobId, JobFunction function, const void*
 	}
 	else {
 		JobId iter = previousJob.continuation;
-		while (jobSystem->jobPool[iter].next) {
-			iter = jobSystem->jobPool[iter].next;
+		while (jobSystem->jobPool[iter - 1].next) {
+			iter = jobSystem->jobPool[iter - 1].next;
 		}
-		jobSystem->jobPool[iter].next = continuationId;
+		jobSystem->jobPool[iter - 1].next = continuationId;
 	}
 	return continuationId;
 }
@@ -543,6 +583,4 @@ void parallelForImpl(const JobParams& prm) {
 
 } // namespace detail
 
-} // namespace Jobs
-
-} // namespace Typhoon
+} // namespace Typhoon::Jobs
